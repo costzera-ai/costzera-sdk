@@ -71,6 +71,17 @@ class _Open:
 
 
 def http_transport(settings: Settings) -> Transport:
+    from urllib.parse import urlsplit
+    endpoint = urlsplit(settings.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+        raise ValueError("COSTZERA_ENDPOINT must be an HTTPS URL without embedded credentials")
+
+    class RejectRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(RejectRedirect())
+
     def send(body: bytes) -> "tuple[int, dict]":
         req = urllib.request.Request(
             settings.endpoint,
@@ -84,7 +95,7 @@ def http_transport(settings: Settings) -> Transport:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=settings.timeout_s) as res:
+            with opener.open(req, timeout=settings.timeout_s) as res:
                 return res.status, _json(res.read())
         except urllib.error.HTTPError as e:
             return e.code, _json(e.read())

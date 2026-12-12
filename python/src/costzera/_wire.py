@@ -35,7 +35,10 @@ EXACT_KEYS = frozenset({
     "gen_ai.request.model",
     "gen_ai.response.model",
 })
-PREFIX_KEYS = ("llm.token_count.",)
+TOKEN_KEYS = frozenset({
+    "llm.token_count.prompt", "llm.token_count.completion", "llm.token_count.total",
+    "llm.token_count.prompt_details.cache_read", "llm.token_count.prompt_details.cache_write",
+})
 
 # Identifiers that can be personal data (a user id is often an email). Sent as
 # a stable fingerprint: per-user and per-session patterns still show, the
@@ -124,10 +127,10 @@ def _output_items(attrs: Mapping[str, Any]) -> Optional[int]:
 def _finish_reason(attrs: Mapping[str, Any]) -> Optional[str]:
     explicit = attrs.get("llm.finish_reason")
     if isinstance(explicit, str):
-        return explicit[:40]
+        return _label(explicit) or None
     reasons = attrs.get("gen_ai.response.finish_reasons")
     if isinstance(reasons, (list, tuple)) and reasons:
-        return str(reasons[0])[:40]
+        return _label(str(reasons[0])) or None
     value = attrs.get("output.value")
     if isinstance(value, str) and value.startswith("{"):
         try:
@@ -136,12 +139,12 @@ def _finish_reason(attrs: Mapping[str, Any]) -> Optional[str]:
             return None
         if isinstance(out, dict):
             if isinstance(out.get("stop_reason"), str):
-                return out["stop_reason"][:40]
+                return _label(out["stop_reason"]) or None
             choices = out.get("choices")
             if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                 reason = choices[0].get("finish_reason")
                 if isinstance(reason, str):
-                    return reason[:40]
+                    return _label(reason) or None
     return None
 
 
@@ -156,13 +159,19 @@ def _metadata(attrs: Mapping[str, Any]) -> Optional[str]:
         if isinstance(parsed, dict):
             kept = {
                 k: v for k, v in parsed.items()
-                if k in METADATA_KEYS and isinstance(v, (str, int, float, bool))
+                if k in METADATA_KEYS and (isinstance(v, (int, float, bool)) or bool(_label(v)))
             }
     # A LangGraph node is a step; name it as one when nothing else did.
     node = attrs.get("graph.node.name")
-    if "pipeline_step" not in kept and isinstance(node, str):
+    if "pipeline_step" not in kept and _label(node):
         kept["pipeline_step"] = node[:120]
     return json.dumps(kept, separators=(",", ":")) if kept else None
+
+
+def _label(value: Any, fallback: str = "") -> str:
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_./:-]{0,79}", value):
+        return value
+    return fallback
 
 
 def span_kind(attrs: Mapping[str, Any]) -> str:
@@ -182,17 +191,24 @@ def convert(span: Any, *, error_messages: bool = False) -> dict:
 
     out_attrs: dict[str, Any] = {}
     for key, value in attrs.items():
-        if key in EXACT_KEYS or key.startswith(PREFIX_KEYS):
+        if key in TOKEN_KEYS:
+            if type(value) is int and value >= 0:
+                out_attrs[key] = value
+        elif key in EXACT_KEYS:
             if isinstance(value, (str, int, float, bool)):
-                out_attrs[key] = value[:200] if isinstance(value, str) else value
+                if isinstance(value, str):
+                    if _label(value):
+                        out_attrs[key] = value
+                else:
+                    out_attrs[key] = value
         elif key in HASHED_KEYS and value is not None:
             out_attrs[key] = "h_" + fingerprint(str(value))[:16]
 
     # The OTel GenAI conventions name tokens differently; the server reads the
     # OpenInference names.
-    if "llm.token_count.prompt" not in out_attrs and "gen_ai.usage.input_tokens" in attrs:
+    if "llm.token_count.prompt" not in out_attrs and type(attrs.get("gen_ai.usage.input_tokens")) is int and attrs["gen_ai.usage.input_tokens"] >= 0:
         out_attrs["llm.token_count.prompt"] = attrs["gen_ai.usage.input_tokens"]
-    if "llm.token_count.completion" not in out_attrs and "gen_ai.usage.output_tokens" in attrs:
+    if "llm.token_count.completion" not in out_attrs and type(attrs.get("gen_ai.usage.output_tokens")) is int and attrs["gen_ai.usage.output_tokens"] >= 0:
         out_attrs["llm.token_count.completion"] = attrs["gen_ai.usage.output_tokens"]
 
     meta = _metadata(attrs)
@@ -220,14 +236,14 @@ def convert(span: Any, *, error_messages: bool = False) -> dict:
              if e.name == "exception" and e.attributes),
             None,
         )
-        status_message = str(exc_type) if exc_type else "error"
+        status_message = _label(exc_type, "error")
         if error_messages and span.status.description:
             status_message = f"{status_message}: {span.status.description}"[:500]
 
     wire = {
         "span_id": _hex(ctx.span_id, 16),
         "parent_id": _hex(parent.span_id, 16) if parent is not None else None,
-        "name": (span.name or "")[:200],
+        "name": _label(span.name, span_kind(attrs).lower()),
         "span_kind": span_kind(attrs),
         "start_time": _iso(span.start_time),
         "end_time": _iso(span.end_time),
