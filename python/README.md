@@ -37,7 +37,7 @@ across a run.
 Costzera receives the model, token counts, timings, errors, tool names, and the
 *sizes* and *fingerprints* of inputs and outputs. It never receives prompts,
 completions, tool arguments, tool results or retrieved documents. User and
-session ids are sent as fingerprints.
+session ids are sent as fingerprints. Use non-personal identifiers for span and tool labels. The default HTTP transport requires HTTPS and refuses redirects, including when COSTZERA_ENDPOINT overrides the destination.
 
 This is enforced by allowlist in [`costzera/_wire.py`](https://github.com/costzera-ai/costzera-sdk/blob/main/python/src/costzera/_wire.py):
 a span is converted into what is sent, and only the attributes named there are
